@@ -1,53 +1,59 @@
 # Epsom Wall Board
 
 A wall-mounted home dashboard on an **M5Stack Tab5** (ESP32-P4), hung near Epsom
-station. Two pages, swipe between them:
+station. Five pages, swipe left and right between them:
 
-- **Morning** — live Epsom (`EPS`) departures, a "leave in X min" countdown,
-  clock, weather, TfL tube status for the onward leg, and an "overhead now" plane
-  chip.
-- **Radar** — a live plane radar centred on home. Heathrow and Gatwick are both
-  about 11 nm away, so there is always traffic.
+- **Morning** — live Epsom (`EPS`) departures with an All / London toggle, a
+  "leave in X min" countdown, clock, weather at a glance, TfL tube status for the
+  onward leg, and an "overhead now" plane chip. Tap a train for its stops, or a
+  tube line for the reason behind its status.
+- **Radar** — a live plane radar centred on home, with 10, 20 and 40 nm ranges.
+  Tap a plane for its type, altitude, speed and route. Heathrow and Gatwick are
+  both about 11 nm away, so there is always traffic.
+- **Buses** — a street map of the eight TfL stops within 300 m of the station, and
+  the next arrivals at each. TfL routes only.
+- **Weather** — the next 24 hours of temperature and rain chance.
+- **Sky** — the stars, planets, Sun and Moon over Epsom right now, day or night.
+
+Swipe down on any page to change the brightness.
 
 No server, no proxy, no Home Assistant. The device talks to the public APIs
-directly. Full specification in **[PLAN.md](PLAN.md)**.
+directly. The original specification is in **[PLAN.md](PLAN.md)**.
 
 ---
 
-## Status: nothing is built yet
+## Status
 
-This directory holds the plan, the board knowledge, and the credential tooling.
-**Phase 0 (bootstrap from the BSP example) is the next step.** Nothing has been
-compiled or flashed from here.
+Phases 0 to 7 of `PLAN.md` are built, apart from the go-now chime in Phase 7. The
+Buses, Weather and Sky pages were added along the way.
 
-| Path | What it is |
-|---|---|
-| `PLAN.md` | The implementation plan and UI spec. Build in its phase order. |
-| `.claude/skills/tab5-board/` | Hard-won Tab5 knowledge carried over from a working Tab5 project. **Read before running `idf.py`.** |
-| `tools/gen_secrets.py` | Turns `.env` into a generated header at build time. Already smoke-tested here. |
-| `.env.example` | Which credentials are needed and where to get them. |
-| `.gitignore` | Keeps `.env`, `sdkconfig` and build output out of git — and keeps `dependencies.lock` *in*. |
+From Phase 8, stale-data warnings and retry backoff are in. Still to do:
+
+- night mode
+- the on-device web settings page
+- over-the-air updates
+- the automatic return to the Morning page
 
 ---
 
-## Before writing any code
-
-**1. Start the Rail Data Marketplace registration now.** It is the only
-credential with a lead time — approval can take days. Everything in phases 0–5
-works without it, which is why `PLAN.md` deliberately puts the radar before the
-trains. Get the TfL `app_key` at the same time; that one is instant.
-
-**2. Set up credentials:**
+## Set up credentials
 
 ```bash
 cp .env.example .env    # then edit it
 ```
 
-**3. Verify each API contract before writing its parser.** `PLAN.md` says the
-endpoint details are a guide, and that is the right instinct — the Rail Data
-Marketplace base URL and the API-key header name both come from the product's
-Specification tab after you subscribe. Save a real response into
-`test/fixtures/` and write the parser against that, not against the plan's prose.
+| Setting | Needed? | What it is for |
+|---|---|---|
+| `WIFI_SSID`, `WIFI_PASSWORD` | Yes | Your Wi-Fi. **2.4 GHz only.** |
+| `RAIL_DATA_KEY` | For trains | "Live Departure Board" from the [Rail Data Marketplace](https://raildata.org.uk/). Approval can take days, so start here. |
+| `TFL_APP_KEY` | Optional | Tube status and buses, from the [TfL API portal](https://api-portal.tfl.gov.uk/). Without it the board calls TfL without a key. |
+| `HOME_LAT`, `HOME_LON` | Optional | The radar centre. Left empty, it is Epsom station. Only a position rounded to about 1 km is sent to any API. |
+
+The build works with the placeholders still in place. Without a rail key, the
+Morning page says that it needs one, and everything else carries on.
+
+`.env` is gitignored. Other settings, such as the walk to the station, the tube
+lines and the polling intervals, are in `main/config.h`.
 
 ---
 
@@ -84,93 +90,109 @@ directory, and it is worth reading yourself too.
 resets the P4 into ROM download mode: screen dark, no logs, nothing running.
 Verified with a passive open that never asserted DTR or RTS. So you cannot
 monitor a running app — flash it, then leave the port alone and read the
-*screen*. This is why the plan's status corner and `DEMO_MODE` are worth building
-early rather than treating as polish: **the display is the debugging channel.**
+*screen*: **the display is the debugging channel.** The status panel on the Radar
+page shows Wi-Fi, the age of each data source, battery, memory, and why the board
+last restarted. A crash also leaves a core dump in flash, which
+`idf.py coredump-info` can read.
 
 **`sdkconfig.defaults` is ignored once `sdkconfig` exists.** Silently, with a
 successful build. Regenerate and diff rather than hand-editing.
 
-**Wi-Fi will likely fail on the first attempt, and not for a Wi-Fi reason.**
-It runs on an on-board ESP32-C6 over SDIO, the slave reset polarity is inverted
-from the board default on this hardware, and the symptom (`send_op_cond` →
-`0x107`) looks exactly like dead silicon. Also: **2.4 GHz only.**
+**A Wi-Fi failure may not be about Wi-Fi.** It runs on an on-board ESP32-C6 over
+SDIO, and the slave reset polarity is inverted from the board default on this
+hardware. `sdkconfig.defaults` already sets it. If that setting is lost, the
+symptom (`send_op_cond` → `0x107`) looks exactly like dead silicon.
 
 ---
 
-## Two places this differs from PLAN.md
+## Tests
 
-Both are deliberate; say so if you would rather follow the plan as written.
+The parsers, the train and bus logic, the route cache, and the geography and
+astronomy maths are plain C, tested on the computer with saved API responses from
+`test/fixtures/`. No board is needed, only ESP-IDF for its copy of cJSON:
 
-**1. BSP 1.3.x is confirmed as the right choice.** The plan says to use 1.3.x and
-rely on the BSP's panel detection — correct, and now verified rather than
-assumed. Diffing the two cached versions, 1.3.0 adds
-`priv_include/disp_init_data_st7121.h` and an ST7121 branch that 1.2.0 does not
-have, and `bsp_display.c` selects the panel at runtime by board version
-(`Discovered board version 3 (LCD ST7121, Touch ST712x, ...)`). 1.3.x is a
-superset: it keeps the ILI9881C path and adds the newer panel.
-
-Note that the previous Tab5 project pins `==1.2.0`. That pin was precautionary
-during an unrelated bug hunt and was never shown to be necessary — **do not copy
-it here.**
-
-**2. Credentials come from `.env`, not `secrets.h.example`.** The plan's §3 says
-to copy `secrets.h.example` to a gitignored `secrets.h`. This uses the mechanism
-built and proven on the previous project instead: `tools/gen_secrets.py` reads
-`.env` and generates a header into the *build* directory. The difference matters
-because the thing you edit is never a source file, real environment variables
-take precedence (so a key need not touch disk), and there is no committed file
-one `git add -A` away from carrying a real value. `.gitignore` still excludes
-`secrets.h` in case anyone takes the plan's route.
+```bash
+test/run_host_tests.sh
+```
 
 ---
 
-## A design decision worth making before Phase 3
+## Where this differs from PLAN.md
+
+**1. Aircraft come from adsb.fi first.** The plan names adsb.lol, but its
+anonymous allowance of 500 requests a day lasted about 83 minutes at one poll
+every 10 seconds. It is now only the fallback.
+
+**2. Credentials come from `.env`, not `secrets.h.example`.** `tools/gen_secrets.py`
+reads `.env` and generates a header into the *build* directory. The thing you
+edit is never a source file, real environment variables take precedence (so a key
+need not touch disk), and there is no committed file one `git add -A` away from
+carrying a real value. `.gitignore` still excludes `secrets.h` in case anyone
+takes the plan's route.
+
+**3. There is no shared `board_state`.** Each data source keeps its own latest
+result, and the pages take a copy of it.
+
+**4. Buses cover every TfL stop within 300 m,** on their own page, rather than one
+stop on the Morning page.
+
+The plan's choice of BSP 1.3.x stands: it picks the panel at runtime and supports
+both the ILI9881C and the newer ST7121. An earlier Tab5 project pins `==1.2.0`,
+which lacks the ST7121. **Do not copy that pin here.**
+
+---
+
+## How the display avoids tearing
 
 The panel is **720×1280 portrait** in hardware and this UI is **1280×720
-landscape**, so every frame is rotated in software — and the BSP refuses to
-double-buffer the framebuffer while software rotation is on
-(`.sw_rotate = false` is hard-coded under `BSP_DISPLAY_LVGL_AVOID_TEAR`). So it
-is tear-free portrait *or* landscape with a tear window, not both. Landscape
-obviously wins for a wall board, which means tearing can be made small but not
-eliminated.
+landscape**, so every frame is rotated, and the BSP refuses to double-buffer the
+framebuffer while software rotation is on. It is tear-free portrait *or* landscape
+with a tear window, not both. So tearing is kept small rather than eliminated:
 
-That was liveable on the previous project, which updated a few labels per second.
-The radar page is a different proposition: `PLAN.md` §5.2 wants dead-reckoned
-aircraft re-rendered at ~5 fps, plus trails and an optional sweep line. **If the
-scope is one canvas redrawn each frame, that is a full-screen rotated blit into a
-live framebuffer five times a second, and it will tear visibly.**
+- **The radar moves small objects, not the whole scope.** Rings and runways are
+  static, and each aircraft is its own small image, moved only when its position
+  on screen changes.
+- **A swipe cuts straight to the next page** instead of sliding.
+- **The sky chart redraws every 5 minutes,** and only while it is on screen.
+- **Rotation runs on the P4's 2D accelerator** (`CONFIG_LVGL_PORT_ENABLE_PPA=y`),
+  and the panel's DMA gets priority for the memory.
 
-The way to avoid most of it is structural, so it should be decided before the
-scope is built rather than tuned afterwards: draw the rings, home marker and
-runways once as a static background, and give each aircraft its own small LVGL
-object that you reposition and rotate, pooled by `hex`. Then the dirty region per
-frame is a dozen small rectangles instead of the whole scope. Enable
-`CONFIG_LVGL_PORT_ENABLE_PPA=y` from the start so the rotation runs on the P4's
-2D accelerator rather than the CPU.
-
-Reasoning and the measurement order are in
-`.claude/skills/tab5-board/references/display.md`.
+The reasoning is in `.claude/skills/tab5-board/references/display.md`.
 
 ---
 
 ## Layout
 
-As planned (`PLAN.md` §3) — none of it exists yet:
-
 ```
 main/
-  app_main.c
-  config.h               # non-secret defaults (lat/lon, ranges, poll intervals)
-  net/        wifi.c  http_json.c  sntp_time.c
-  data/       trains.c  weather.c  tfl_status.c  aircraft.c  routes_cache.c
-  model/      board_state.c/.h     # single source of truth, mutex-protected
-  ui/         ui_root.c  page_morning.c  page_radar.c  widgets/*.c  theme.c
-  geo/        geo.c                # projection, distance, bearing
-assets/       fonts/  icons/
-test/         host tests for parsers + geo maths
-tools/        gen_secrets.py  make_radar_bg.py (optional)
+  app_main.c    start-up
+  config.h      non-secret settings
+  data/         one poller and parser per source, the route cache, bus stops and map
+  geo/          projection, distance, bearing, runways
+  hw/           battery and charger
+  net/          Wi-Fi, HTTPS + JSON, network time
+  sky/          astronomy and the star catalogue
+  sys/          restart and crash records, saved settings
+  ui/           the five pages, brightness control, status panel
+test/           host tests and saved API responses
+tools/          gen_secrets.py, and the scripts that generate the committed
+                map, bus stop, runway and star data
 ```
 
-Data tasks poll on their own intervals and write into `board_state` under a
-mutex; the UI reads `board_state` only, on an LVGL timer, and never does
-networking.
+`.claude/skills/tab5-board/` holds hard-won knowledge about this board. **Read it
+before running `idf.py`.**
+
+---
+
+## Data sources
+
+| Data | Source |
+|---|---|
+| Trains | National Rail Darwin, via the Rail Data Marketplace |
+| Tube and buses | TfL Unified API |
+| Aircraft | [adsb.fi](https://adsb.fi) (personal, non-commercial use), with adsb.lol as the fallback |
+| Flight routes | adsbdb |
+| Weather | Open-Meteo |
+| Street map | © OpenStreetMap contributors, ODbL |
+| Runways | OurAirports |
+| Stars | Yale Bright Star Catalogue |
